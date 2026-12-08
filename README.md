@@ -1,5 +1,21 @@
 # Project Nasi Lemak gateway
 
+**A self-hosted, fail-closed guardrails gateway for LLMs, built for Malaysian organisations.**
+
+It sits in front of any OpenAI-compatible model, screens traffic with prompt-attack
+and output guard models (wired up; pretrained weights not yet evaluated), masks
+Malaysian personal data that mainstream guardrail tools miss (MyKad numbers,
+Malaysian phone numbers, Malaysian postal addresses, emails), and keeps an
+append-only audit trail in PostgreSQL. Administrators can set policies per
+workspace, department or user.
+
+> **Status:** early-stage, maintained by one person, not production-ready. The
+> sections below spell out exactly what has and hasn't been validated.
+> Licensed under the [MIT License](LICENSE). Issues and pull requests are welcome.
+
+---
+
+
 This repository contains a **real FastAPI HTTP gateway** plus the synthetic
 in-process foundation it grew from. The HTTP surface is local and fail-closed.
 Local guard/tokenizer wiring and one versioned YAML startup policy are
