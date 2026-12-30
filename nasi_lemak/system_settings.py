@@ -76,6 +76,9 @@ def _allow_subset(value: Any, name: str, allowed: tuple[str, ...]) -> list[str] 
 
 
 def _deny_phrases(value: Any) -> list[str]:
+    # Imported here because the gateway imports this module.
+    from .gateway import deny_phrase_is_matchable
+
     if not isinstance(value, list) or len(value) > MAX_DENY_PHRASES:
         raise SettingsError("deny_phrases is invalid")
     phrases: list[str] = []
@@ -86,6 +89,10 @@ def _deny_phrases(value: Any) -> list[str]:
         if not 1 <= len(phrase) <= MAX_DENY_PHRASE_LENGTH:
             raise SettingsError("deny_phrases is invalid")
         if any(ord(char) < 32 or ord(char) == 127 for char in phrase):
+            raise SettingsError("deny_phrases is invalid")
+        # Invisible characters alone leave nothing to match, and the gateway
+        # refuses such a phrase, which would fail every chat request.
+        if not deny_phrase_is_matchable(phrase):
             raise SettingsError("deny_phrases is invalid")
         if phrase not in phrases:
             phrases.append(phrase)
@@ -185,11 +192,27 @@ class RuntimeSettings:
         self._lock = threading.Lock()
         self._revision = 0
         self._values = {**DEFAULT_SETTINGS, "chat_limits": {}, "deny_phrases": []}
+        self._available = True
+
+    @property
+    def available(self) -> bool:
+        """False while saved settings may exist but could not be read."""
+        with self._lock:
+            return self._available
+
+    def mark_unavailable(self) -> None:
+        """Refuse chat: the unread settings may be tighter than the defaults."""
+        with self._lock:
+            self._available = False
 
     def load(self, revision: int, values: Mapping[str, Any]) -> None:
+        """Activate a saved revision.  An older one never replaces a newer one."""
         with self._lock:
+            if revision < self._revision:
+                return
             self._revision = revision
             self._values = {**DEFAULT_SETTINGS, **values}
+            self._available = True
 
     def snapshot(self) -> tuple[int, dict[str, Any]]:
         with self._lock:

@@ -88,9 +88,12 @@ VERDICT_MAX_TOKENS = 128
 #: gateway accepts can be screened; the byte bound below still applies.
 MAX_CONTEXT_MESSAGES = 32
 
-#: Conservative bound on the UTF-8 JSON-encoded conversation plus buffered
-#: output.  This is a byte bound, not a token count and not a model window claim.
-MAX_ENCODED_INPUT_BYTES = 16 * 1024
+#: Cheap sanity bound on the UTF-8 JSON-encoded conversation plus buffered
+#: output.  It leaves room for the largest configurable context (32768 bytes) and
+#: the longest configurable reply (8192 tokens), so an ordinary long reply is
+#: screened rather than refused.  This is a byte bound, not a token count: the
+#: guard's own token budget and model window still apply and fail closed.
+MAX_ENCODED_INPUT_BYTES = 128 * 1024
 
 #: Smallest accepted single-call long-input budget, in model tokens: one product
 #: guard window.  Below this the 432-unit framing leaves no meaningful payload.

@@ -459,6 +459,45 @@ class SharedPiiSpanTests(unittest.TestCase):
                 self.assertEqual(mask_text(text), expected)
                 self.assertEqual(mask_pii(text), expected)
 
+    def test_a_card_beside_other_digits_is_masked(self):
+        cases = {
+            "4111 1111 1111 1111 12/28": "[CARD_NUMBER] 12/28",
+            "4111 1111 1111 1111 9999": "[CARD_NUMBER] 9999",
+            "card 4111111111111111 123": "card [CARD_NUMBER] 123",
+            "Card 1 4111 1111 1111 1111": "Card 1 [CARD_NUMBER]",
+            "3782 822463 10005 1234": "[CARD_NUMBER] 1234",
+            "4111-1111-1111-1111 5500-0000-0000-0004": "[CARD_NUMBER] [CARD_NUMBER]",
+            "4111 1111 1111 1112 12/28": "4111 1111 1111 1112 12/28",
+            "6789 000012 0000 0000 12": "6789 000012 0000 0000 12",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(mask_text(text), expected)
+
+    def test_long_runs_do_not_take_quadratic_time(self):
+        # Each took over a second before; the bound is loose for slow machines.
+        size = 32000
+        for text in (
+            "1" + " " * size,
+            "Address: 1 Jalan A" + " " * size,
+            "%" * size,
+            "4111 " * (size // 5),
+        ):
+            with self.subTest(text=text[:20]):
+                started = time.perf_counter()
+                mask_text(text)
+                self.assertLess(time.perf_counter() - started, 1.0)
+
+    def test_an_email_after_a_percent_sign_is_still_masked(self):
+        cases = {
+            "%a@b.my": "[EMAIL]",
+            "a@b.my%c@d.my": "[EMAIL]%[EMAIL]",
+            "a@b.my.%x%y@d.my": "[EMAIL].%[EMAIL]",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(mask_text(text), expected)
+
     def test_card_numbers_require_a_full_luhn_valid_digit_run(self):
         cases = {
             "Card 4111 1111 1111 1111.": "Card [CARD_NUMBER].",
@@ -480,7 +519,6 @@ class SharedPiiSpanTests(unittest.TestCase):
         negatives = (
             "Card 4111111111111112",          # Luhn-invalid 16 digits
             "Card 41111111111111119999",      # valid prefix inside a longer run
-            "Card 4111 1111 1111 1111 9999",  # longer separator-joined run
             "Card 4111.1111.1111.1111",       # dots are not accepted separators
             "Card 1234567890123",             # 13 digits, Luhn-invalid
         )

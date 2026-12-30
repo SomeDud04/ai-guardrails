@@ -154,6 +154,11 @@ _DENY_NORMALIZE = _normalize_deny_text
 _DENY_NORMALIZE_SPACED = _normalize_deny_text_spaced
 
 
+def deny_phrase_is_matchable(phrase: str) -> bool:
+    """False when normalizing leaves nothing, as for invisible characters only."""
+    return bool(_normalize_deny_text(phrase) and _normalize_deny_text_spaced(phrase))
+
+
 def _denies_variant(
     text: str,
     normalized_phrases: tuple[str, ...],
@@ -545,7 +550,7 @@ class Gateway:
         self.settings = RuntimeSettings()
         self._key_hits: dict[str, deque[float]] = {}
         self._key_hits_lock = threading.Lock()
-        self._extra_denies: tuple[int, Policy] | None = None
+        self._extra_denies: tuple[int, tuple[Policy, ...]] | None = None
         # Matcher for the policy file's reply-only phrases, keyed by the phrase
         # tuple so a rebuilt policy with the same phrases stays cached.
         self._reply_denies: tuple[tuple[str, ...], Policy] | None = None
@@ -709,12 +714,21 @@ class Gateway:
             return False
         cached = self._extra_denies
         if cached is None or cached[0] != revision:
+            # Settings accepts more phrases than one policy may hold, so the
+            # list is matched in policy-sized groups.
+            phrases = tuple(values["deny_phrases"])
             cached = (
                 revision,
-                replace(self.policy, deny_phrases=tuple(values["deny_phrases"])),
+                tuple(
+                    replace(
+                        self.policy,
+                        deny_phrases=phrases[start : start + MAX_DENY_PHRASES],
+                    )
+                    for start in range(0, len(phrases), MAX_DENY_PHRASES)
+                ),
             )
             self._extra_denies = cached
-        return cached[1].denies(text)
+        return any(matcher.denies(text) for matcher in cached[1])
 
     def _reply_denied(self, text: str) -> bool:
         """Check only the policy file's reply-only phrases against ``text``.
@@ -838,6 +852,11 @@ class Gateway:
         timing["received_at"] = time.time()
         if method != "POST" or path != "/v1/chat/completions":
             return self._error(404, "INVALID_REQUEST", request_id)
+        if not self.settings.available:
+            # Saved settings could not be read at startup.  They may pause chat,
+            # disable the shared key or add deny phrases, so nobody is served.
+            log_rejection(request_id, 503, "not_ready")
+            return self._error(503, "UNAVAILABLE", request_id)
         if not isinstance(headers, dict):
             log_rejection(request_id, 401, "unauthorized")
             return self._error(401, "UNAUTHORIZED", request_id)

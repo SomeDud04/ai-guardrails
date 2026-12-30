@@ -52,7 +52,7 @@ from .diagnostics import BLOCK_PAYLOAD_REJECTED, SafeDiagnostics
 from .gateway import Gateway, serialize_messages
 from .generation import conservative_byte_budget
 from .system_settings import MAX_SESSION_HOURS
-from .limits import ChatLimits
+from .limits import ChatLimits, ChatLimitsError, tighten
 from .operator import MONITOR_WINDOW_HOURS, summarize_events
 from .qwen3guard import FRAMING_VERSION
 from .scan_context import ScanContext
@@ -633,8 +633,11 @@ def _request_guard(request: Request, runtime: WorkspaceRuntime):
 
 
 def _client_ip(request: Request) -> str:
-    client = request.client
-    return str(getattr(client, "host", "") or "unknown")[:64]
+    """The address login limits count, so users behind nginx are kept apart."""
+    # Imported lazily to avoid a module import cycle.
+    from .server import _client_address
+
+    return (_client_address(request) or "unknown")[:64]
 
 
 def _bearer_token(request: Request) -> str | None:
@@ -974,8 +977,15 @@ def register_workspace_routes(app: FastAPI, runtime: WorkspaceRuntime) -> None:
         except Exception as exc:
             return _store_error(request, exc)
         payload = dict(profile) if isinstance(profile, dict) else profile
-        limits = runtime.chat_limits
-        if isinstance(payload, dict) and isinstance(limits, ChatLimits):
+        if isinstance(payload, dict) and isinstance(runtime.chat_limits, ChatLimits):
+            try:
+                control = await _db_call(
+                    app, runtime.store.resolve_gateway_control, user["id"]
+                )
+            except Exception:
+                # Display only: a turn resolves the policy again, fail closed.
+                control = None
+            limits = _effective_chat_limits(runtime, control)
             # Non-secret effective configuration only; profile facts and
             # identity stay exactly as the store returned them.
             info = limits.public()
@@ -1585,8 +1595,10 @@ def register_workspace_routes(app: FastAPI, runtime: WorkspaceRuntime) -> None:
                 raise ValueError("message text is invalid")
             if len(text) > limits.max_prompt_chars():
                 raise _BodyProblem(413)
-            max_tokens = body.get("max_tokens", limits.default_reply_tokens)
-            if (
+            # An omitted length uses the user's own default, known once their
+            # policy is resolved.
+            max_tokens = body.get("max_tokens")
+            if "max_tokens" in body and (
                 isinstance(max_tokens, bool)
                 or not isinstance(max_tokens, int)
                 or not 1 <= max_tokens <= limits.max_reply_tokens
@@ -1807,6 +1819,18 @@ def _runtime_chat_limits(runtime: WorkspaceRuntime) -> ChatLimits:
     return limits if isinstance(limits, ChatLimits) else ChatLimits.defaults()
 
 
+def _effective_chat_limits(
+    runtime: WorkspaceRuntime, control: GatewayControl | None
+) -> ChatLimits:
+    """Deployment limits, tightened by saved settings and then by policy."""
+    limits = _runtime_chat_limits(runtime)
+    if runtime.settings is not None:
+        limits = tighten(limits, runtime.settings.snapshot()[1]["chat_limits"])
+    if control is not None:
+        limits = tighten(limits, dict(control.limits))
+    return limits
+
+
 def _valid_history(history: Any) -> bool:
     """Strict complete user/assistant pairing; malformed history never filters."""
     if not isinstance(history, list) or len(history) % 2:
@@ -1885,7 +1909,7 @@ def _run_turn_pipeline(
     user: dict[str, Any],
     conversation_id: str,
     text: str,
-    max_tokens: int,
+    max_tokens: int | None,
     scan_context: ScanContext,
     cancel_reason: dict[str, str],
 ) -> dict[str, Any]:
@@ -1967,7 +1991,16 @@ def _run_turn_pipeline(
         fail("failed", "UNAVAILABLE")
         return {"status": 503, "code": "UNAVAILABLE"}
 
-    limits = _runtime_chat_limits(runtime)
+    # The gateway enforces these same limits, so trim to them here.
+    try:
+        limits = _effective_chat_limits(runtime, control)
+    except ChatLimitsError:
+        fail("failed", "UNAVAILABLE")
+        return {"status": 503, "code": "UNAVAILABLE"}
+    if max_tokens is None:
+        max_tokens = limits.default_reply_tokens
+    # A page opened before a limit was lowered may still ask for the old maximum.
+    max_tokens = min(max_tokens, limits.max_reply_tokens)
     policy_budget = getattr(gateway.policy, "token_budget", None)
     if (
         isinstance(policy_budget, bool)
@@ -2192,7 +2225,7 @@ async def _run_turn(
     user: dict[str, Any],
     conversation_id: str,
     text: str,
-    max_tokens: int,
+    max_tokens: int | None,
 ):
     owner_id = user["id"]
     if not runtime._principal_guard.try_begin(owner_id):

@@ -695,6 +695,8 @@ class LlamaGuard3:
                 conversation,
                 tokenize=True,
                 add_generation_prompt=True,
+                # transformers 5 returns a mapping instead of ids by default.
+                return_dict=False,
             )
         except GuardError:
             raise

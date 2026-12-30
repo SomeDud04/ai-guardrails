@@ -792,6 +792,13 @@ def register_admin_policy_routes(app: FastAPI, runtime: Any) -> None:
             }
         )
 
+    def save_and_activate(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        # One worker does both, so a save that commits after the request has
+        # timed out still takes effect.
+        saved = runtime.store.save_system_settings(*args, **kwargs)
+        runtime.settings.load(saved["revision"], saved["values"])
+        return saved
+
     @app.post("/workspace/api/admin/system-settings")
     async def admin_save_system_settings(request: Request):
         actor, source, error = await admin_context(request)
@@ -811,13 +818,12 @@ def register_admin_policy_routes(app: FastAPI, runtime: Any) -> None:
             values = _validated_settings(body["values"], app.state.settings_ceilings)
             saved = await _db_call(
                 app,
-                runtime.store.save_system_settings,
+                save_and_activate,
                 actor["id"],
                 values,
                 reason,
                 expected_revision=_required_int(body, "expected_revision"),
             )
-            runtime.settings.load(saved["revision"], saved["values"])
         except _BodyProblem as exc:
             return _ws_error(request, "INVALID_REQUEST", exc.status)
         except Exception as exc:
@@ -858,13 +864,12 @@ def register_admin_policy_routes(app: FastAPI, runtime: Any) -> None:
             values = _validated_settings(match["values"], app.state.settings_ceilings)
             saved = await _db_call(
                 app,
-                runtime.store.save_system_settings,
+                save_and_activate,
                 actor["id"],
                 values,
                 reason,
                 expected_revision=expected_revision,
             )
-            runtime.settings.load(saved["revision"], saved["values"])
         except _BodyProblem as exc:
             return _ws_error(request, "INVALID_REQUEST", exc.status)
         except Exception as exc:

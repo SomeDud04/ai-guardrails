@@ -341,7 +341,12 @@ class ReviewColumnTests(unittest.TestCase):
 
 class BlankWorkbookTests(unittest.TestCase):
     def test_build_workbook_bytes_matches_the_committed_blank_workbook(self) -> None:
-        self.assertEqual(base_workbook(), WORKBOOK.read_bytes())
+        # By content: the committed file was built on Windows, where openpyxl
+        # stores a line break inside a cell as CRLF instead of LF.
+        self.assertEqual(
+            checklist.workbook_contents(base_workbook()),
+            checklist.workbook_contents(WORKBOOK.read_bytes()),
+        )
 
     def test_a_review_copy_does_not_change_the_source_bytes(self) -> None:
         blank = base_workbook()

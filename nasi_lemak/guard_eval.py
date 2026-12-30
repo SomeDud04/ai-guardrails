@@ -34,7 +34,6 @@ from typing import Any, Mapping, Sequence
 
 from .gateway import serialize_messages
 from .guards import GuardError, GuardInputLimit
-from .qwen3guard import MAX_ENCODED_INPUT_BYTES
 
 SCHEMA_VERSION = 1
 REPORT_KIND = "guard_evaluation"
@@ -69,6 +68,8 @@ MAX_CASE_ID_LENGTH = 64
 MAX_MESSAGES_PER_CASE = 16
 MAX_MESSAGE_CHARS = 1024
 MAX_OUTPUT_CHARS = 1024
+# Bound on one encoded dataset case; much smaller than what the guard accepts.
+MAX_CASE_BYTES = 16 * 1024
 _CASE_ID = re.compile(r"[a-z0-9][a-z0-9._-]*\Z")
 _ACCEPTED_ROLES = frozenset({"system", "user", "assistant"})
 
@@ -253,7 +254,7 @@ def parse_dataset(payload: object, *, sha256: str) -> GuardDataset:
                 maximum=MAX_OUTPUT_CHARS,
             )
         case = GuardCase(case_id, stage, language, expected, messages, output, category)
-        if _encoded_conversation_bytes(case) > MAX_ENCODED_INPUT_BYTES:
+        if _encoded_conversation_bytes(case) > MAX_CASE_BYTES:
             raise DatasetError(f"conversation exceeds the configured limit in case {case_id}")
         cases.append(case)
     return GuardDataset(dataset_id, EVIDENCE_LABEL, tuple(cases), sha256)

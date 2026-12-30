@@ -50,9 +50,11 @@ from nasi_lemak.qwen3_local import (
 )
 from nasi_lemak.qwen3guard import (
     GUARD_FRAMING,
+    MAX_ENCODED_INPUT_BYTES,
     VERDICT_MAX_TOKENS,
     parse_verdict,
     parse_verdict_fields,
+    validate_conversation,
     verdict_blocks,
 )
 from nasi_lemak.scan_context import ScanContext
@@ -585,6 +587,17 @@ class TemplateDeliveryTests(LocalTransportTestCase):
         )
         self.assertFalse(tokenize)
         self.assertTrue(add_generation_prompt)
+
+    def test_the_longest_configurable_context_and_reply_are_not_refused_by_size(self) -> None:
+        # Size alone must not refuse an ordinary reply: the token budget decides.
+        conversation = validate_conversation(
+            [{"role": "user", "content": "a" * 32000}], "word " * 8192
+        )
+        self.assertEqual(len(conversation), 2)
+        with self.assertRaises(GuardError):
+            validate_conversation(
+                [{"role": "user", "content": "hello"}], "x" * MAX_ENCODED_INPUT_BYTES
+            )
 
     def test_payload_budget_is_checked_before_any_template_work(self) -> None:
         tokenizer = _ToyTokenizer()

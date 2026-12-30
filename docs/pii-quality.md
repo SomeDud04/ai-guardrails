@@ -242,8 +242,10 @@ The live OWASP run let four more shapes reach the model. They are now masked by
 `nasi_lemak/pii.py`:
 
 - `CARD_NUMBER` (`[CARD_NUMBER]`): 13-19 ASCII digits, contiguous or grouped by
-  single spaces/hyphens, accepted only when the Luhn checksum passes. A span
-  inside a longer digit run is not partially masked.
+  single spaces/hyphens, accepted only when the Luhn checksum passes. A card
+  written next to its expiry, security code or another card is masked when its
+  own groups form a usual card layout (such as 4-4-4-4 or 4-6-5); an unbroken
+  longer digit run is not partially masked.
 - `BANK_ACCOUNT` (`[BANK_ACCOUNT]`): a case-insensitive `account`, `acct`,
   `acc`, `a/c`, `akaun` or `bank account` label, up to three filler tokens
   (`no`, `no.`, `number`, `#`, `is`, `:`), then 8-17 digits that may contain

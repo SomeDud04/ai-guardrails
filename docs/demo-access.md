@@ -60,8 +60,8 @@ image is built from the pulled checkout, which already packages the page module.
   `Host` header is forwarded verbatim (including an explicit `:8080` port).
   No client-supplied forwarding (`X-Forwarded-For`, `Forwarded`) metadata is
   trusted or generated, and no CORS headers are added. nginx overwrites
-  `X-Real-IP` with the connecting address, and the gateway uses it only for the
-  Monitor traffic table, never for authentication or rate limits. `/` still
+  `X-Real-IP` with the connecting address, and the gateway uses it for
+  the Monitor traffic table, named-key address lists and login limits. `/` still
   serves the gateway's demo shell, and `/admin` still requires the operator key.
 - Upstream response headers (including CSP, `X-Content-Type-Options` and frame
   headers) pass through. Errors are not intercepted, responses are not cached,

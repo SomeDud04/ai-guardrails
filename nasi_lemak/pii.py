@@ -12,7 +12,8 @@ reachability or email deliverability, and they do not detect semantic PII in
 free text.
 
 ``CARD_NUMBER`` recognises 13-19 digit payment-card candidates only when the
-Luhn checksum passes.  ``BANK_ACCOUNT`` and ``PASSPORT`` require an explicit
+Luhn checksum passes, including a card written next to its expiry, security code
+or another card.  ``BANK_ACCOUNT`` and ``PASSPORT`` require an explicit
 account/passport label and mask only the value, never the label.  These are
 format heuristics: unlabelled bank/passport values stay raw, and a Luhn-valid
 number is masked even when it is not a real card.
@@ -60,9 +61,36 @@ _W = "A-Za-z0-9_"
 # Preserved literals and order from the original gateway implementation.
 # Narrow reviewed repair: a period may terminate a sentence, but it may not
 # continue a domain/hyphenated suffix or start a double-dot suffix.
-_EMAIL = re.compile(
-    rf"(?<![{_W}.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{{2,}}(?![{_W}-]|\.[{_W}.-])", re.I
+_EMAIL_BODY = (
+    rf"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{{2,}}(?![{_W}-]|\.[{_W}.-])"
 )
+_EMAIL_START = re.compile(rf"(?<![{_W}.%+-]){_EMAIL_BODY}", re.I)
+_EMAIL_ONLY = re.compile(_EMAIL_BODY, re.I)
+_EMAIL_NEXT = re.compile(rf"[A-Z0-9._+-]*%({_EMAIL_BODY})", re.I)
+
+
+class _EmailPattern:
+    """Regex-like object yielding a match for each email address.
+
+    A match starts at the front of a run of local-part characters.  Retrying from
+    every ``%`` inside the run finds nothing new and takes quadratic time, except
+    in what is left of a run after another address (``a@b.my%c@d.my``).  That is
+    tried once here.
+    """
+
+    def finditer(self, text: str):
+        match = _EMAIL_START.search(text)
+        while match is not None:
+            yield match
+            end = match.end()
+            rest = _EMAIL_NEXT.match(text, end)
+            if rest is not None:
+                match = _EMAIL_ONLY.match(text, rest.start(1))
+            else:
+                match = _EMAIL_START.search(text, end)
+
+
+_EMAIL = _EmailPattern()
 
 # Structural group separators.  MyKad groups accept exactly zero or one of the
 # reviewed dash/space variants; phone groups additionally accept a period
@@ -119,8 +147,11 @@ _ADDRESS_NUMBER = (
 _ADDRESS_STREET = (
     r"(?i:Jalan|Jln|Lorong|Lrg|Persiaran|Pesiaran|Lebuh|Lbh|Changkat)\.?"
 )
+# An optional comma with optional space around it.  ``\s*,?\s*`` means the same,
+# but it can split a run of spaces in many ways, which takes quadratic time.
+_OPTIONAL_COMMA = r"\s*(?:,\s*)?"
 _POSTAL_ADDRESS = re.compile(
-    rf"(?<![\w]){_ADDRESS_NUMBER}\s*,?\s*{_ADDRESS_STREET}\s+{_ADDRESS_STREET_NAME}"
+    rf"(?<![\w]){_ADDRESS_NUMBER}{_OPTIONAL_COMMA}{_ADDRESS_STREET}\s+{_ADDRESS_STREET_NAME}"
     rf"(?:\s*,\s*{_ADDRESS_PLACE}){{0,3}}\s*,\s*\d{{5}}(?!\d)"
     rf"(?:(?:\s*,\s*|\s+){_ADDRESS_PLACE}){{0,3}}(?![\w])"
 )
@@ -134,18 +165,28 @@ _POSTAL_ADDRESS = re.compile(
 # cannot mask half of an address shape the postcode pattern does not accept.
 _LABELLED_ADDRESS = re.compile(
     rf"(?<![\w])(?i:Address|Alamat)\s*:\s*"
-    rf"(?P<address>{_ADDRESS_NUMBER}\s*,?\s*{_ADDRESS_STREET}\s+{_ADDRESS_STREET_NAME}"
+    rf"(?P<address>{_ADDRESS_NUMBER}{_OPTIONAL_COMMA}{_ADDRESS_STREET}\s+{_ADDRESS_STREET_NAME}"
     rf"(?:\s*,\s*{_ADDRESS_PLACE}){{0,3}})"
-    rf"(?![\w])(?!\s*,?\s*\d{{5}}(?!\d))"
+    rf"(?![\w])(?!{_OPTIONAL_COMMA}\d{{5}}(?!\d))"
 )
 
-# Payment-card candidates: 13-19 ASCII digits, contiguous or grouped by single
-# spaces/hyphens.  The surrounding lookarounds reject any span that is only part
-# of a longer digit run, including one joined by a separator.  Candidates are
-# kept only when the Luhn checksum passes.
-_CARD_CANDIDATE = re.compile(
-    r"(?<![0-9])(?<![0-9][ -])(?:[0-9][ -]?){12,18}[0-9](?![ -]?[0-9])"
+# Payment-card candidates: a run of ASCII digits, contiguous or grouped by single
+# spaces/hyphens.  A run of 13-19 digits is one candidate.  A card is often
+# followed by its expiry, security code or another card, so when the whole run is
+# not a card, whole groups inside it that form a usual card layout are tried too.
+# An unbroken digit group is never split.  Every candidate must pass Luhn.
+_DIGIT_RUN = re.compile(r"[0-9]+(?:[ -][0-9]+)*")
+_DIGIT_GROUP = re.compile(r"[0-9]+")
+_CARD_MIN_DIGITS = 13
+_CARD_MAX_DIGITS = 19
+# (group sizes, digits such a card can start with)
+_CARD_LAYOUTS = (
+    ((4, 4, 4, 4, 3), "456"),
+    ((4, 4, 4, 4), "23456"),
+    ((4, 6, 5), "3"),
+    ((4, 6, 4), "3"),
 )
+_CARD_FIRST_DIGITS = "23456"
 
 
 def _luhn_valid(value: str) -> bool:
@@ -163,19 +204,49 @@ def _luhn_valid(value: str) -> bool:
     return total % 10 == 0
 
 
-class _LuhnPattern:
-    """Regex wrapper that yields only matches whose text passes Luhn."""
-
-    def __init__(self, pattern: re.Pattern[str]) -> None:
-        self._pattern = pattern
+class _CardPattern:
+    """Regex-like object yielding a match for each payment-card number."""
 
     def finditer(self, text: str):
-        for match in self._pattern.finditer(text):
-            if _luhn_valid(match.group(0)):
-                yield match
+        for run in _DIGIT_RUN.finditer(text):
+            groups = [
+                match.span() for match in _DIGIT_GROUP.finditer(text, *run.span())
+            ]
+            digits = sum(end - start for start, end in groups)
+            if digits < _CARD_MIN_DIGITS:
+                continue
+            if digits <= _CARD_MAX_DIGITS and _luhn_valid(run.group(0)):
+                yield run
+                continue
+            index = 0
+            while index < len(groups):
+                size = self._card_groups(text, groups, index)
+                if size:
+                    yield _DIGIT_RUN.fullmatch(
+                        text, groups[index][0], groups[index + size - 1][1]
+                    )
+                index += size or 1
+
+    @staticmethod
+    def _card_groups(text: str, groups: list[tuple[int, int]], index: int) -> int:
+        """How many groups starting at ``index`` form one card, or 0."""
+        start, end = groups[index]
+        if text[start] not in _CARD_FIRST_DIGITS:
+            return 0
+        if _CARD_MIN_DIGITS <= end - start <= _CARD_MAX_DIGITS:
+            return 1 if _luhn_valid(text[start:end]) else 0
+        for layout, first_digits in _CARD_LAYOUTS:
+            window = groups[index : index + len(layout)]
+            if (
+                text[start] in first_digits
+                and tuple(b - a for a, b in window) == layout
+                and _luhn_valid(text[start : window[-1][1]])
+            ):
+                return len(layout)
+        return 0
 
 
-_CARD = _LuhnPattern(_CARD_CANDIDATE)
+_CARD = _CardPattern()
 
 # Labelled account/passport values.  A label may be followed by up to three
 # filler tokens (``no``/``no.``/``number``/``#``/``is``/``:``) before the value.

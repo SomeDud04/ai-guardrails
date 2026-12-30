@@ -306,7 +306,10 @@ from the admin panel only when approved; admins have no implicit content access.
 
 Check `/health/ready` and the page through the same URL. A `503` means the
 workspace configuration, schema, key or runtime credential is unavailable; the
-error is deliberately generic and does not print the DSN or key.
+error is deliberately generic and does not print the DSN or key. If this happens at
+startup, the gateway refuses `/v1` and `/chat` too, because it cannot tell whether
+saved settings pause chat or turn off the shared key. Fix the cause, then restart the
+gateway.
 
 Then verify the workspace objects and an administrator login before removing the
 migration DSN:
@@ -411,8 +414,8 @@ text are all recorded in **Access history**.
 
 Each guarded request with a key adds a row to `ws_api_key_uses` before the model is
 called. If that write fails, the request gets a 503 and never reaches the model.
-Named keys need the workspace database, so if it is unavailable they get a 503 while
-the shared chat key keeps working. The usage row's `request_id` matches
+Named keys need the workspace database, so if it goes down while the gateway is running
+they get a 503 while the shared chat key keeps working. The usage row's `request_id` matches
 `events.request_id` in the audit log, and both tables are in the same database:
 
 ```sql

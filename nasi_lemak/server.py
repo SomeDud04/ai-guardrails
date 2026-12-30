@@ -661,7 +661,7 @@ async def _retention_loop(runtime: Any) -> None:
 
 
 def _client_address(request: Request) -> str:
-    """The caller's address, for display on Monitor only.
+    """The caller's address, for Monitor, key address lists and login limits.
 
     ``X-Real-IP`` counts only when the operator says nginx is in front, because
     nginx overwrites it.  Anything that is not an address falls back to the peer.
@@ -1547,6 +1547,11 @@ def make_app(
                 chat_timeout = min(
                     chat_timeout, saved["values"]["chat_timeout_seconds"] or chat_timeout
                 )
+
+    if workspace_runtime.enabled and not workspace_runtime.ready:
+        # Every entry point must refuse chat, not only the workspace: a saved
+        # pause or a disabled shared key may be among the unread settings.
+        runtime_settings.mark_unavailable()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

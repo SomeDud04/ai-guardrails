@@ -169,7 +169,12 @@ class FakeGuardTokenizer:
         self.decodes = []
         self.generation_prompts = []
 
-    def apply_chat_template(self, conversation, tokenize=True, add_generation_prompt=False):
+    def apply_chat_template(
+        self, conversation, tokenize=True, add_generation_prompt=False, return_dict=True
+    ):
+        # transformers 5 defaults to a mapping, which is not a list of ids.
+        if return_dict is not False:
+            raise AssertionError("adapter must ask for plain token ids")
         if tokenize is not True:
             raise AssertionError("adapter must tokenize the chat template")
         if add_generation_prompt is not True:
