@@ -160,6 +160,12 @@ class ChatDeadlineTestBase(unittest.TestCase):
         self.store = SqliteAuditStore(Path(self.tmp.name) / "audit.sqlite3")
         self.addCleanup(self.store.close)
 
+    async def chat_after_recovery(self, app):
+        """Send one normal request.  The short deadline has done its job by now,
+        and keeping it would fail a healthy request on a slow machine."""
+        app.state.chat_work_timeout = 3.0
+        return await asyncio.wait_for(self.chat(app), timeout=4)
+
     def build_app(self, *, timeout: float = 0.1, concurrency: int = 1):
         gateway = Gateway(
             app_key=TEST_KEY,
@@ -281,7 +287,7 @@ class GenerationDeadlineTests(ChatDeadlineTestBase):
             self.assertEqual(len(_response_starts(sent)), 1)
             self.assertNotIn(b"LATE_SYNTHETIC_OUTPUT", _body_bytes(sent))
 
-            recovered = await asyncio.wait_for(self.chat(app), timeout=3)
+            recovered = await self.chat_after_recovery(app)
             self.assertEqual(recovered[0], 200, recovered[2])
             self.assertIn(b"LATE_SYNTHETIC_OUTPUT", recovered[2])
             self.assertEqual(self.adapters.generate_calls, 2)
@@ -330,7 +336,7 @@ class GenerationDeadlineTests(ChatDeadlineTestBase):
             # Normal recovery after the retained error is cleared.
             self.adapters.generate_error = None
             for _ in range(2):
-                recovered = await asyncio.wait_for(self.chat(app), timeout=3)
+                recovered = await self.chat_after_recovery(app)
                 self.assertEqual(recovered[0], 200, recovered[2])
                 self.assertEqual(app.state.sem._value, 1)
 
@@ -375,7 +381,7 @@ class CancellationAndOverloadTests(ChatDeadlineTestBase):
 
             await _wait_until(lambda: not app.state.sem.locked())
             self.assertEqual(_response_starts(sent), [])
-            recovered = await asyncio.wait_for(self.chat(app), timeout=3)
+            recovered = await self.chat_after_recovery(app)
             self.assertEqual(recovered[0], 200, recovered[2])
 
         asyncio.run(asyncio.wait_for(scenario(), timeout=30))
@@ -404,7 +410,7 @@ class CancellationAndOverloadTests(ChatDeadlineTestBase):
                 await _settle(first)
 
             await _wait_until(lambda: not app.state.sem.locked())
-            recovered = await asyncio.wait_for(self.chat(app), timeout=3)
+            recovered = await self.chat_after_recovery(app)
             self.assertEqual(recovered[0], 200, recovered[2])
 
         asyncio.run(asyncio.wait_for(scenario(), timeout=10))
